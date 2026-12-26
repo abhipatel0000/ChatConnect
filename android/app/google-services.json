@@ -1,0 +1,30 @@
+﻿{
+  "project_info": {
+    "project_number": "20950719637",
+    "firebase_url": "https://chatconnect-caf73-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "chatconnect-caf73",
+    "storage_bucket": "chatconnect-caf73.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:20950719637:android:9056acff3ce07db25b0f9c",
+        "android_client_info": {
+          "package_name": "com.chatconnect.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAHbaZBR-jNXAeZMF9ZsslUu3s_0lA75rg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

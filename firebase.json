@@ -1,0 +1,27 @@
+{
+  "firestore": {
+    "rules": "firestore.rules"
+  },
+  "database": {
+    "rules": "database.rules.json"
+  },
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "chatconnect-caf73",
+          "appId": "1:20950719637:android:9056acff3ce07db25b0f9c",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "chatconnect-caf73",
+          "configurations": {
+            "android": "1:20950719637:android:9056acff3ce07db25b0f9c"
+          }
+        }
+      }
+    }
+  }
+}

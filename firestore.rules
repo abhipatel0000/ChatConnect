@@ -1,0 +1,1059 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// This security rules file assumes the following data structures:
+//
+// Collection: users (private user document, owner-only)
+// Document ID: {uid} (matches Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal document {uid})
+//   - name: string (required, 1..80 chars)
+//   - username: string (required, 3..20 chars)
+//   - normalizedUsername: string (required, 3..20 chars, must equal username.lower())
+//   - email: string (required, immutable, '' when auth token has no email, or 3..254 char valid email; must match auth token email when present)
+//   - about: string (required, 0..160 chars)
+//   - avatarInitials: string (required, 1..4 chars)
+//   - avatarColorValue: int (required, 0..4294967295 ARGB color int)
+//   - avatarUrl: string | null (optional, <= 512 chars, '' or must start with 'https://')
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//
+// Subcollection: users/{uid}/blockedUsers (per-user block list, owner-only)
+// Document ID: {blockedUid} (must not equal {uid})
+// Fields:
+//   - blockedUid: string (required, immutable, must equal {blockedUid}, must not equal {uid})
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+//
+// Subcollection: users/{uid}/chatStates (per-user Clear Chat watermark, owner-only)
+// Document ID: {chatId}
+// Fields:
+//   - chatId: string (required, immutable, must equal {chatId})
+//   - clearedAt: timestamp (required, must equal request.time on create/update)
+//
+// Subcollection: users/{uid}/chatStates/{chatId}/hiddenMessages (per-user Delete for Me, owner-only)
+// Document ID: {messageId}
+// Fields:
+//   - messageId: string (required, immutable, must equal {messageId})
+//   - hiddenAt: timestamp (required, immutable, must equal request.time on create)
+//
+// Subcollection: users/{uid}/fcmTokens (per-user FCM push notification tokens, owner-only)
+// Document ID: {tokenId} (1..256 chars)
+// Fields:
+//   - token: string (required, immutable, 10..4096 chars)
+//   - platform: string (required, 'android' | 'ios' | 'web' | 'windows' | 'macos' | 'linux')
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//
+// Collection: publicProfiles (publicly discoverable profile, NO PII/email)
+// Document ID: {uid} (matches Firebase Auth UID)
+// Fields:
+//   - uid: string (required, immutable, must equal document {uid})
+//   - name: string (required, 1..80 chars)
+//   - username: string (required, 3..20 chars)
+//   - normalizedUsername: string (required, 3..20 chars, must equal username.lower())
+//   - about: string (required, 0..160 chars)
+//   - avatarInitials: string (required, 1..4 chars)
+//   - avatarColorValue: int (required, 0..4294967295 ARGB color int)
+//   - avatarUrl: string | null (optional, <= 512 chars, '' or must start with 'https://')
+//   - createdAt: timestamp (optional, immutable if present, must equal request.time if set on create)
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//
+// Collection: usernames (case-insensitive uniqueness & exact lookup index)
+// Document ID: {normalizedUsername} (lowercase username, 3..20 chars)
+// Fields:
+//   - uid: string (required, must equal request.auth.uid)
+//   - username: string (required, 3..20 chars, username.lower() must equal {normalizedUsername})
+//   - createdAt: timestamp (required, must equal request.time on create)
+//
+// Collection: chats (1-on-1 conversation metadata)
+// Document ID: {chatId} (deterministic sorted pair: participants[0] + '_' + participants[1])
+// Fields:
+//   - participants: list<string> (required, immutable, exactly 2 UIDs sorted ascending, 1..128 chars each)
+//   - unreadCounts: map<string, int> (required, keys must equal participants, non-negative ints, 0 for both on create)
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+//   - updatedAt: timestamp (required, must equal request.time on create and update)
+//   - lastMessage: string (required, '' on create, 1..4000 chars on sender update)
+//   - lastMessageAt: timestamp (required, must equal request.time on create and sender update)
+//   - lastMessageSenderId: string (required, '' on create, must equal request.auth.uid on sender update)
+//
+// Subcollection: chats/{chatId}/messages (1-on-1 chat messages with delivery/read receipts, edit & soft-delete)
+// Document ID: {messageId}
+// Fields:
+//   - messageId: string (required, immutable, must equal {messageId})
+//   - senderId: string (required, immutable, must equal request.auth.uid on create)
+//   - text: string (required, 1..4000 chars for text, 0..1000 chars caption/label for attachments, or '' when isDeleted == true)
+//   - messageType: string (required, immutable, 'text' | 'image' | 'file' | 'voice')
+//   - status: string (required, 'sent' on create, transitions: sent->delivered, sent|delivered->read by recipient only)
+//   - createdAt: timestamp (required, immutable, must equal request.time on create)
+//   - deliveredAt: timestamp | null (required, null on create, request.time on delivery, preserved on read)
+//   - readAt: timestamp | null (required, null on create/delivered, request.time on read)
+//   - isEdited: bool (optional; false on create if present; true on sender edit for text messages)
+//   - editedAt: timestamp | null (optional; null on create if present; request.time on sender edit)
+//   - isDeleted: bool (optional; false on create if present; true on sender soft-delete)
+//   - deletedAt: timestamp | null (optional; null on create if present; request.time on sender soft-delete)
+//   - storagePath: string (required for image/file/voice, immutable, must start with 'chats/{chatId}/{senderId}/{messageId}/', no '..')
+//   - fileName: string (required for image/file/voice, 1..255 chars)
+//   - mimeType: string (required for image/file/voice, allowlisted per messageType)
+//   - fileSize: int (required for image/file/voice, 1..5242880 for image/voice, 1..10485760 for file)
+//   - durationMs: int (optional for voice, 1..600000)
+//   - uploadStatus: string (required for image/file/voice, 'uploaded' | 'deleted')
+//   - replyTo: map (optional, immutable; keys: messageId 1..128, senderId 1..128, senderName 0..100, text 0..300, messageType 'text'|'image'|'file'|'voice')
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the resource by UID
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate string length
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string
+        && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate that immutable fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Ensure email matches auth token email when present
+    function emailMatchesAuthToken() {
+      return !('email' in request.auth.token)
+        || request.auth.token.email == null
+        || request.resource.data.email == request.auth.token.email;
+    }
+
+    // Check if the authenticated user is a participant of an existing chat
+    function isChatParticipant(chatId) {
+      return exists(/databases/$(database)/documents/chats/$(chatId))
+        && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+    }
+
+    // Check if chat document data represents a group conversation
+    function isGroupData(data) {
+      return 'isGroup' in data && data.isGroup == true;
+    }
+
+    // Validate generated group chat ID format (never depends on sorted participant UIDs)
+    function isValidGroupChatId(chatId) {
+      return chatId.matches('^grp_[a-zA-Z0-9]{12,48}$');
+    }
+
+    // Check if the authenticated user is a current participant of an existing group chat
+    function isGroupParticipant(chatId) {
+      let path = /databases/$(database)/documents/chats/$(chatId);
+      return exists(path)
+        && isGroupData(get(path).data)
+        && request.auth.uid in get(path).data.participants;
+    }
+
+    // Check if either user has blocked the other
+    function isBlockedBetween(uidA, uidB) {
+      return exists(/databases/$(database)/documents/users/$(uidA)/blockedUsers/$(uidB))
+        || exists(/databases/$(database)/documents/users/$(uidB)/blockedUsers/$(uidA));
+    }
+
+    // Check if neither participant of an existing chat has blocked the other
+    function isChatNotBlocked(chatId) {
+      let chatData = get(/databases/$(database)/documents/chats/$(chatId)).data;
+      return !isBlockedBetween(chatData.participants[0], chatData.participants[1]);
+    }
+
+    // ===============================================================
+    // Domain Validators (Used in both create and update)
+    // ===============================================================
+
+    function isValidPrivateUser(uid) {
+      let data = request.resource.data;
+      return hasRequiredFields([
+          'uid',
+          'name',
+          'username',
+          'normalizedUsername',
+          'email',
+          'about',
+          'avatarInitials',
+          'avatarColorValue',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'uid',
+          'name',
+          'username',
+          'normalizedUsername',
+          'email',
+          'about',
+          'avatarInitials',
+          'avatarColorValue',
+          'avatarUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == uid
+        && validStringLength('name', 1, 80)
+        && validStringLength('username', 3, 20)
+        && validStringLength('normalizedUsername', 3, 20)
+        && data.normalizedUsername == data.username.lower()
+        && (
+          (data.email is string
+            && data.email == ''
+            && (!('email' in request.auth.token) || request.auth.token.email == null))
+          || (validStringLength('email', 3, 254)
+            && isValidEmail(data.email))
+        )
+        && data.about is string
+        && data.about.size() <= 160
+        && validStringLength('avatarInitials', 1, 4)
+        && data.avatarColorValue is int
+        && data.avatarColorValue >= 0
+        && data.avatarColorValue <= 4294967295
+        && (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 512 && (data.avatarUrl == '' || data.avatarUrl.matches('^https://.*'))))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBlockedUser(uid, blockedUid) {
+      let data = request.resource.data;
+      return blockedUid != uid
+        && hasRequiredFields(['blockedUid', 'createdAt'])
+        && hasOnlyAllowedFields(['blockedUid', 'createdAt'])
+        && data.blockedUid is string
+        && data.blockedUid.size() >= 1
+        && data.blockedUid.size() <= 128
+        && data.blockedUid == blockedUid
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFcmToken(tokenId) {
+      let data = request.resource.data;
+      return tokenId.size() >= 1
+        && tokenId.size() <= 256
+        && hasRequiredFields(['token', 'platform', 'updatedAt'])
+        && hasOnlyAllowedFields(['token', 'platform', 'updatedAt'])
+        && validStringLength('token', 10, 4096)
+        && data.platform is string
+        && data.platform in ['android', 'ios', 'web', 'windows', 'macos', 'linux']
+        && data.updatedAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPublicProfile(uid) {
+      let data = request.resource.data;
+      return hasRequiredFields([
+          'uid',
+          'name',
+          'username',
+          'normalizedUsername',
+          'about',
+          'avatarInitials',
+          'avatarColorValue',
+          'updatedAt'
+        ])
+        && hasOnlyAllowedFields([
+          'uid',
+          'name',
+          'username',
+          'normalizedUsername',
+          'about',
+          'avatarInitials',
+          'avatarColorValue',
+          'avatarUrl',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == uid
+        && validStringLength('name', 1, 80)
+        && validStringLength('username', 3, 20)
+        && validStringLength('normalizedUsername', 3, 20)
+        && data.normalizedUsername == data.username.lower()
+        && data.about is string
+        && data.about.size() <= 160
+        && validStringLength('avatarInitials', 1, 4)
+        && data.avatarColorValue is int
+        && data.avatarColorValue >= 0
+        && data.avatarColorValue <= 4294967295
+        && (!('avatarUrl' in data) || data.avatarUrl == null || (data.avatarUrl is string && data.avatarUrl.size() <= 512 && (data.avatarUrl == '' || data.avatarUrl.matches('^https://.*'))))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameIndex(normalizedUsername) {
+      let data = request.resource.data;
+      return hasRequiredFields(['uid', 'username', 'createdAt'])
+        && hasOnlyAllowedFields(['uid', 'username', 'createdAt'])
+        && data.uid is string
+        && data.uid == request.auth.uid
+        && validStringLength('username', 3, 20)
+        && data.username.lower() == normalizedUsername
+        && data.createdAt is timestamp;
+    }
+
+    function isUsernameDocSyncedWithProfiles(normalizedUsername) {
+      let userAfter = getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+      let publicAfter = getAfter(/databases/$(database)/documents/publicProfiles/$(request.auth.uid)).data;
+      return userAfter.normalizedUsername == normalizedUsername
+        && userAfter.username == request.resource.data.username
+        && publicAfter.normalizedUsername == normalizedUsername
+        && publicAfter.username == request.resource.data.username;
+    }
+
+    function isUsernameClaimSyncedWithProfiles(normalizedUsername) {
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let publicPath = /databases/$(database)/documents/publicProfiles/$(request.auth.uid);
+      return existsAfter(userPath)
+        && existsAfter(publicPath)
+        && isUsernameDocSyncedWithProfiles(normalizedUsername);
+    }
+
+    function isUserDocSyncedWithUsernameAndPublicProfile(uid) {
+      let usernameAfter = getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.normalizedUsername)).data;
+      let publicAfter = getAfter(/databases/$(database)/documents/publicProfiles/$(uid)).data;
+      return usernameAfter.uid == uid
+        && usernameAfter.username == request.resource.data.username
+        && publicAfter.normalizedUsername == request.resource.data.normalizedUsername
+        && publicAfter.username == request.resource.data.username;
+    }
+
+    function isUserSyncedWithUsernameAndPublicProfile(uid) {
+      let usernamePath = /databases/$(database)/documents/usernames/$(request.resource.data.normalizedUsername);
+      let publicPath = /databases/$(database)/documents/publicProfiles/$(uid);
+      return existsAfter(usernamePath)
+        && existsAfter(publicPath)
+        && isUserDocSyncedWithUsernameAndPublicProfile(uid);
+    }
+
+    function isPublicProfileDocSyncedWithUsernameAndUser(uid) {
+      let usernameAfter = getAfter(/databases/$(database)/documents/usernames/$(request.resource.data.normalizedUsername)).data;
+      let userAfter = getAfter(/databases/$(database)/documents/users/$(uid)).data;
+      return usernameAfter.uid == uid
+        && usernameAfter.username == request.resource.data.username
+        && userAfter.normalizedUsername == request.resource.data.normalizedUsername
+        && userAfter.username == request.resource.data.username;
+    }
+
+    function isPublicProfileSyncedWithUsernameAndUser(uid) {
+      let usernamePath = /databases/$(database)/documents/usernames/$(request.resource.data.normalizedUsername);
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return existsAfter(usernamePath)
+        && existsAfter(userPath)
+        && isPublicProfileDocSyncedWithUsernameAndUser(uid);
+    }
+
+    function isValidChat(chatId) {
+      let data = request.resource.data;
+      return hasRequiredFields([
+          'participants',
+          'unreadCounts',
+          'createdAt',
+          'updatedAt',
+          'lastMessage',
+          'lastMessageAt',
+          'lastMessageSenderId'
+        ])
+        && hasOnlyAllowedFields([
+          'participants',
+          'unreadCounts',
+          'createdAt',
+          'updatedAt',
+          'lastMessage',
+          'lastMessageAt',
+          'lastMessageSenderId'
+        ])
+        && data.participants is list
+        && data.participants.size() == 2
+        && data.participants[0] is string
+        && data.participants[1] is string
+        && data.participants[0].size() >= 1
+        && data.participants[0].size() <= 128
+        && data.participants[1].size() >= 1
+        && data.participants[1].size() <= 128
+        && data.participants[0] < data.participants[1]
+        && chatId == data.participants[0] + '_' + data.participants[1]
+        && data.unreadCounts is map
+        && data.unreadCounts.keys().hasAll(data.participants)
+        && data.unreadCounts.keys().hasOnly(data.participants)
+        && data.unreadCounts[data.participants[0]] is int
+        && data.unreadCounts[data.participants[0]] >= 0
+        && data.unreadCounts[data.participants[1]] is int
+        && data.unreadCounts[data.participants[1]] >= 0
+        && data.lastMessage is string
+        && data.lastMessage.size() <= 4000
+        && data.lastMessageSenderId is string
+        && data.lastMessageSenderId.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastMessageAt is timestamp;
+    }
+
+    function isValidChatSenderUpdate() {
+      let otherUid = resource.data.participants[0] == request.auth.uid
+        ? resource.data.participants[1]
+        : resource.data.participants[0];
+      return !isBlockedBetween(resource.data.participants[0], resource.data.participants[1])
+        && request.resource.data.lastMessageSenderId == request.auth.uid
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() >= 1
+        && request.resource.data.lastMessage.size() <= 4000
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastMessageAt == request.time
+        && request.resource.data.unreadCounts[request.auth.uid] == resource.data.unreadCounts[request.auth.uid]
+        && request.resource.data.unreadCounts[otherUid] == resource.data.unreadCounts[otherUid] + 1;
+    }
+
+    function isValidChatUnreadReset() {
+      let otherUid = resource.data.participants[0] == request.auth.uid
+        ? resource.data.participants[1]
+        : resource.data.participants[0];
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['unreadCounts', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.unreadCounts[request.auth.uid] == 0
+        && request.resource.data.unreadCounts[otherUid] == resource.data.unreadCounts[otherUid];
+    }
+
+    function isValidChatLastMessageSync() {
+      return resource.data.lastMessageSenderId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastMessage', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() >= 1
+        && request.resource.data.lastMessage.size() <= 4000;
+    }
+
+    function isValidGroupChat(chatId) {
+      let data = request.resource.data;
+      return isValidGroupChatId(chatId)
+        && hasRequiredFields([
+          'isGroup',
+          'groupName',
+          'groupAvatarColorValue',
+          'participants',
+          'admins',
+          'createdBy',
+          'createdAt',
+          'updatedAt',
+          'lastMessage',
+          'lastMessageAt',
+          'lastMessageSenderId',
+          'unreadCounts',
+          'lastReadAt'
+        ])
+        && hasOnlyAllowedFields([
+          'isGroup',
+          'groupName',
+          'groupImageUrl',
+          'groupAvatarColorValue',
+          'participants',
+          'admins',
+          'createdBy',
+          'createdAt',
+          'updatedAt',
+          'lastMessage',
+          'lastMessageAt',
+          'lastMessageSenderId',
+          'unreadCounts',
+          'lastReadAt'
+        ])
+        && data.isGroup == true
+        && validStringLength('groupName', 1, 80)
+        && (!('groupImageUrl' in data) || data.groupImageUrl == null
+          || (data.groupImageUrl is string && data.groupImageUrl.size() <= 512))
+        && data.groupAvatarColorValue is int
+        && data.groupAvatarColorValue >= 0
+        && data.groupAvatarColorValue <= 4294967295
+        && data.participants is list
+        && data.participants.size() >= 1
+        && data.participants.size() <= 100
+        && data.participants.toSet().size() == data.participants.size()
+        && data.admins is list
+        && data.admins.size() >= 1
+        && data.admins.size() <= 100
+        && data.admins.toSet().size() == data.admins.size()
+        && data.participants.hasAll(data.admins)
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastMessage is string
+        && data.lastMessage.size() <= 4000
+        && data.lastMessageAt is timestamp
+        && data.lastMessageSenderId is string
+        && data.lastMessageSenderId.size() <= 128
+        && data.unreadCounts is map
+        && data.unreadCounts.keys().hasAll(data.participants)
+        && data.unreadCounts.keys().hasOnly(data.participants)
+        && data.lastReadAt is map
+        && data.lastReadAt.keys().hasOnly(data.participants);
+    }
+
+    // Sender updates message preview & own lastReadAt; cannot alter own unreadCount or membership.
+    function isValidGroupSenderUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastMessage', 'lastMessageAt', 'lastMessageSenderId', 'updatedAt', 'unreadCounts', 'lastReadAt'])
+        && request.resource.data.lastMessageSenderId == request.auth.uid
+        && request.resource.data.lastMessage is string
+        && request.resource.data.lastMessage.size() >= 1
+        && request.resource.data.lastMessage.size() <= 4000
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.lastMessageAt == request.time
+        && request.resource.data.unreadCounts[request.auth.uid] == resource.data.unreadCounts[request.auth.uid]
+        && request.resource.data.unreadCounts.keys().hasOnly(resource.data.participants)
+        && request.resource.data.lastReadAt.diff(resource.data.lastReadAt).affectedKeys().hasOnly([request.auth.uid])
+        && request.resource.data.lastReadAt[request.auth.uid] == request.time;
+    }
+
+    // Participant marks group read: touches ONLY their own lastReadAt and unreadCounts entries.
+    function isValidGroupReadUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['lastReadAt', 'unreadCounts', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.unreadCounts.diff(resource.data.unreadCounts).affectedKeys().hasOnly([request.auth.uid])
+        && request.resource.data.unreadCounts[request.auth.uid] == 0
+        && request.resource.data.lastReadAt.diff(resource.data.lastReadAt).affectedKeys().hasOnly([request.auth.uid])
+        && request.resource.data.lastReadAt[request.auth.uid] == request.time;
+    }
+
+    // Admin updates metadata, adds/removes participants, promotes/demotes admins (last-admin protected).
+    // Admins cannot forge/overwrite another member's lastReadAt timestamp (only remove departed keys).
+    function isValidGroupAdminUpdate() {
+      let readDiff = request.resource.data.lastReadAt.diff(resource.data.lastReadAt);
+      return request.auth.uid in resource.data.admins
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'groupName',
+          'groupImageUrl',
+          'groupAvatarColorValue',
+          'participants',
+          'admins',
+          'unreadCounts',
+          'lastReadAt',
+          'updatedAt'
+        ])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.admins.size() >= 1
+        && request.resource.data.participants.hasAll(request.resource.data.admins)
+        && readDiff.addedKeys().size() == 0
+        && readDiff.changedKeys().size() == 0;
+    }
+
+    // Participant removes ONLY themselves; blocked if they are the last remaining admin.
+    function isValidGroupSelfLeave() {
+      let prevP = resource.data.participants.toSet();
+      let nextP = request.resource.data.participants.toSet();
+      let prevA = resource.data.admins.toSet();
+      let nextA = request.resource.data.admins.toSet();
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'participants',
+          'admins',
+          'unreadCounts',
+          'lastReadAt',
+          'updatedAt'
+        ])
+        && request.resource.data.updatedAt == request.time
+        && !(request.auth.uid in nextP)
+        && prevP.difference(nextP) == [request.auth.uid].toSet()
+        && nextP.difference(prevP).size() == 0
+        && prevA.difference(nextA).hasOnly([request.auth.uid])
+        && nextA.difference(prevA).size() == 0
+        && nextA.size() >= 1
+        && request.resource.data.unreadCounts.diff(resource.data.unreadCounts).affectedKeys().hasOnly([request.auth.uid])
+        && request.resource.data.lastReadAt.diff(resource.data.lastReadAt).affectedKeys().hasOnly([request.auth.uid]);
+    }
+
+    function isAllowedImageMime(mimeType) {
+      return mimeType in ['image/jpeg', 'image/png', 'image/webp'];
+    }
+
+    function isAllowedFileMime(mimeType) {
+      return mimeType in [
+        'application/pdf',
+        'application/msword',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/vnd.ms-excel',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'text/plain',
+        'text/csv'
+      ];
+    }
+
+    function isAllowedVoiceMime(mimeType) {
+      return mimeType in ['audio/mp4', 'audio/m4a', 'audio/aac', 'audio/x-m4a'];
+    }
+
+    function isValidAttachmentFields(chatId, messageId, data) {
+      let expectedPrefix = 'chats/' + chatId + '/' + data.senderId + '/' + messageId + '/';
+      return hasRequiredFields(['storagePath', 'fileName', 'mimeType', 'fileSize', 'uploadStatus'])
+        && data.storagePath is string
+        && data.storagePath.size() >= expectedPrefix.size() + 1
+        && data.storagePath.size() <= 512
+        && data.storagePath.matches('^' + expectedPrefix + '[^/]+$')
+        && !data.storagePath.matches('.*\\.\\..*')
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 255
+        && data.mimeType is string
+        && data.fileSize is int
+        && data.fileSize >= 1
+        && data.uploadStatus is string
+        && data.uploadStatus in ['uploaded', 'deleted']
+        && (!('durationMs' in data) || data.durationMs == null || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 600000))
+        && (
+          (data.messageType == 'image'
+            && isAllowedImageMime(data.mimeType)
+            && data.fileSize <= 5242880)
+          || (data.messageType == 'file'
+            && isAllowedFileMime(data.mimeType)
+            && data.fileSize <= 10485760)
+          || (data.messageType == 'voice'
+            && isAllowedVoiceMime(data.mimeType)
+            && data.fileSize <= 5242880)
+        );
+    }
+
+    function isValidReplyTo(reply) {
+      let keys = ['messageId', 'senderId', 'senderName', 'text', 'messageType'];
+      return reply is map
+        && reply.keys().hasAll(keys)
+        && reply.keys().hasOnly(keys)
+        && reply.messageId is string
+        && reply.messageId.size() >= 1
+        && reply.messageId.size() <= 128
+        && reply.senderId is string
+        && reply.senderId.size() >= 1
+        && reply.senderId.size() <= 128
+        && reply.senderName is string
+        && reply.senderName.size() <= 100
+        && reply.text is string
+        && reply.text.size() <= 300
+        && reply.messageType is string
+        && reply.messageType in ['text', 'image', 'file', 'voice'];
+    }
+
+    function isValidMessage(chatId, messageId) {
+      let data = request.resource.data;
+      return hasRequiredFields([
+          'messageId',
+          'senderId',
+          'text',
+          'messageType',
+          'status',
+          'createdAt',
+          'deliveredAt',
+          'readAt'
+        ])
+        && hasOnlyAllowedFields([
+          'messageId',
+          'senderId',
+          'text',
+          'messageType',
+          'status',
+          'createdAt',
+          'deliveredAt',
+          'readAt',
+          'isEdited',
+          'editedAt',
+          'isDeleted',
+          'deletedAt',
+          'storagePath',
+          'fileName',
+          'mimeType',
+          'fileSize',
+          'durationMs',
+          'uploadStatus',
+          'replyTo'
+        ])
+        && data.messageId is string
+        && data.messageId == messageId
+        && data.senderId is string
+        && data.senderId.size() >= 1
+        && data.senderId.size() <= 128
+        && data.messageType is string
+        && data.messageType in ['text', 'image', 'file', 'voice']
+        && (!('isEdited' in data) || data.isEdited is bool)
+        && (!('editedAt' in data) || data.editedAt == null || data.editedAt is timestamp)
+        && (!('isDeleted' in data) || data.isDeleted is bool)
+        && (!('deletedAt' in data) || data.deletedAt == null || data.deletedAt is timestamp)
+        && (!('replyTo' in data) || isValidReplyTo(data.replyTo))
+        && (
+          ('isDeleted' in data && data.isDeleted == true)
+            ? (data.text is string && data.text == '')
+            : (data.messageType == 'text'
+                ? validStringLength('text', 1, 4000)
+                : (data.text is string && data.text.size() <= 1000))
+        )
+        && (
+          data.messageType == 'text'
+            ? !data.keys().hasAny(['storagePath', 'fileName', 'mimeType', 'fileSize', 'durationMs', 'uploadStatus'])
+            : isValidAttachmentFields(chatId, messageId, data)
+        )
+        && data.status is string
+        && data.status in ['sent', 'delivered', 'read']
+        && data.createdAt is timestamp
+        && (data.deliveredAt == null || data.deliveredAt is timestamp)
+        && (data.readAt == null || data.readAt is timestamp);
+    }
+
+    function isValidMessageStatusTransition() {
+      let prevStatus = resource.data.status;
+      let nextStatus = request.resource.data.status;
+      return (
+          prevStatus == 'sent'
+          && nextStatus == 'delivered'
+          && request.resource.data.deliveredAt == request.time
+          && request.resource.data.readAt == null
+        ) || (
+          prevStatus in ['sent', 'delivered']
+          && nextStatus == 'read'
+          && request.resource.data.readAt == request.time
+          && (
+            prevStatus == 'delivered'
+              ? request.resource.data.deliveredAt == resource.data.deliveredAt
+              : request.resource.data.deliveredAt == request.time
+          )
+        );
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{uid} {
+      // Strictly owner-only read so private email is never exposed to other users.
+      allow get: if isOwner(uid);
+      allow list: if false;
+
+      // Only the owning authenticated user may create their private profile.
+      allow create: if isOwner(uid)
+        && isValidPrivateUser(uid)
+        && emailMatchesAuthToken()
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && isUserSyncedWithUsernameAndPublicProfile(uid);
+
+      // Only the owning authenticated user may update mutable fields while preserving immutable fields.
+      allow update: if isOwner(uid)
+        && isValidPrivateUser(uid)
+        && areImmutableFieldsUnchanged(['uid', 'email', 'createdAt'])
+        && request.resource.data.updatedAt == request.time
+        && isUserSyncedWithUsernameAndPublicProfile(uid);
+
+      // Profile deletion is disabled from client SDKs.
+      allow delete: if false;
+
+      match /blockedUsers/{blockedUid} {
+        // Only the owning user may read their block list.
+        allow get, list: if isOwner(uid);
+
+        // Only the owning user may block another user (cannot block self).
+        allow create: if isOwner(uid)
+          && isValidBlockedUser(uid, blockedUid)
+          && request.resource.data.createdAt == request.time;
+
+        // Block entries are immutable; unblocking deletes the document.
+        allow update: if false;
+
+        // Only the owning user may unblock a user.
+        allow delete: if isOwner(uid);
+      }
+
+      match /chatStates/{chatId} {
+        // Strictly owner-only: per-user Clear Chat state never affects the other participant.
+        allow get, list: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && hasRequiredFields(['chatId', 'clearedAt'])
+          && hasOnlyAllowedFields(['chatId', 'clearedAt'])
+          && request.resource.data.chatId is string
+          && request.resource.data.chatId == chatId
+          && request.resource.data.clearedAt is timestamp
+          && request.resource.data.clearedAt == request.time;
+
+        allow update: if isOwner(uid)
+          && hasRequiredFields(['chatId', 'clearedAt'])
+          && hasOnlyAllowedFields(['chatId', 'clearedAt'])
+          && areImmutableFieldsUnchanged(['chatId'])
+          && request.resource.data.clearedAt is timestamp
+          && request.resource.data.clearedAt == request.time;
+
+        allow delete: if false;
+
+        match /hiddenMessages/{messageId} {
+          // Strictly owner-only: per-user Delete for Me state never affects the other participant.
+          allow get, list: if isOwner(uid);
+
+          allow create: if isOwner(uid)
+            && hasRequiredFields(['messageId', 'hiddenAt'])
+            && hasOnlyAllowedFields(['messageId', 'hiddenAt'])
+            && request.resource.data.messageId is string
+            && request.resource.data.messageId == messageId
+            && request.resource.data.hiddenAt is timestamp
+            && request.resource.data.hiddenAt == request.time;
+
+          allow update: if false;
+          allow delete: if false;
+        }
+      }
+
+      match /fcmTokens/{tokenId} {
+        // Strictly owner-only: FCM device tokens are sensitive delivery credentials.
+        // Trusted backend services access them via Firebase Admin / Service Account APIs.
+        allow get, list: if isOwner(uid);
+
+        allow create: if isOwner(uid)
+          && isValidFcmToken(tokenId);
+
+        allow update: if isOwner(uid)
+          && isValidFcmToken(tokenId)
+          && areImmutableFieldsUnchanged(['token']);
+
+        // Only the owning user may remove a token (e.g., on sign-out or disabling notifications).
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    match /publicProfiles/{uid} {
+      // Authenticated users may fetch individual public profiles by UID, but listing is denied.
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      // Only the owning authenticated user may create their public profile.
+      allow create: if isOwner(uid)
+        && isValidPublicProfile(uid)
+        && (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time)
+        && request.resource.data.updatedAt == request.time
+        && isPublicProfileSyncedWithUsernameAndUser(uid);
+
+      // Only the owning authenticated user may update mutable public fields while preserving immutable fields.
+      allow update: if isOwner(uid)
+        && isValidPublicProfile(uid)
+        && areImmutableFieldsUnchanged(['uid', 'createdAt'])
+        && request.resource.data.updatedAt == request.time
+        && isPublicProfileSyncedWithUsernameAndUser(uid);
+
+      // Public profile deletion is disabled from client SDKs.
+      allow delete: if false;
+    }
+
+    match /usernames/{normalizedUsername} {
+      // Authenticated users may look up a specific username, but listing/enumeration is denied.
+      allow get: if isAuthenticated();
+      allow list: if false;
+
+      // Authenticated users may claim an unclaimed username for their own UID
+      // only when synced with both users/{uid} and publicProfiles/{uid} in the same transaction.
+      allow create: if isAuthenticated()
+        && isValidUsernameIndex(normalizedUsername)
+        && request.resource.data.createdAt == request.time
+        && isUsernameClaimSyncedWithProfiles(normalizedUsername);
+
+      // Username index entries are immutable; username changes delete the old doc and create a new one.
+      allow update: if false;
+
+      // Only the owning user may release their claimed username, and only when switching to a new username in users/{uid}.
+      allow delete: if isAuthenticated()
+        && resource.data.uid == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.normalizedUsername != normalizedUsername;
+    }
+
+    match /chats/{chatId} {
+      // Only chat participants may read existing conversation metadata.
+      // For get() on a non-existent document (resource == null), allow only if chatId matches a deterministic 1-on-1 pattern containing the caller's UID.
+      allow get: if isAuthenticated()
+        && ((resource != null && request.auth.uid in resource.data.participants)
+          || (resource == null
+            && (chatId.matches('^' + request.auth.uid + '_[^_]+$')
+              || chatId.matches('^[^_]+_' + request.auth.uid + '$'))));
+      allow list: if isAuthenticated()
+        && request.auth.uid in resource.data.participants;
+
+      // Participants may create either:
+      // 1) A 1-on-1 chat with deterministic sorted chatId, zero unread counts, and empty initial message state.
+      // 2) A group chat with generated grp_* ID, creator as sole initial admin, and >= 2 unique participants.
+      allow create: if isAuthenticated()
+        && request.auth.uid in request.resource.data.participants
+        && (
+          (
+            !isGroupData(request.resource.data)
+            && isValidChat(chatId)
+            && !isBlockedBetween(request.resource.data.participants[0], request.resource.data.participants[1])
+            && request.resource.data.unreadCounts[request.resource.data.participants[0]] == 0
+            && request.resource.data.unreadCounts[request.resource.data.participants[1]] == 0
+            && request.resource.data.lastMessage == ''
+            && request.resource.data.lastMessageSenderId == ''
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.lastMessageAt == request.time
+          ) || (
+            isGroupData(request.resource.data)
+            && isValidGroupChat(chatId)
+            && request.resource.data.participants.size() >= 2
+            && request.resource.data.createdBy == request.auth.uid
+            && request.resource.data.admins == [request.auth.uid]
+            && request.resource.data.lastMessage == ''
+            && request.resource.data.lastMessageSenderId == ''
+            && request.resource.data.createdAt == request.time
+            && request.resource.data.updatedAt == request.time
+            && request.resource.data.lastMessageAt == request.time
+            && request.resource.data.unreadCounts[request.auth.uid] == 0
+            && request.resource.data.lastReadAt.keys().hasOnly([request.auth.uid])
+            && request.resource.data.lastReadAt[request.auth.uid] == request.time
+          )
+        );
+
+      // Participants may update 1-on-1 chats or group chats according to their role.
+      allow update: if isAuthenticated()
+        && request.auth.uid in resource.data.participants
+        && (
+          (
+            !isGroupData(resource.data)
+            && isValidChat(chatId)
+            && areImmutableFieldsUnchanged(['isGroup', 'participants', 'createdAt'])
+            && (isValidChatSenderUpdate() || isValidChatUnreadReset() || isValidChatLastMessageSync())
+          ) || (
+            isGroupData(resource.data)
+            && isValidGroupChat(chatId)
+            && areImmutableFieldsUnchanged(['isGroup', 'createdBy', 'createdAt'])
+            && (
+              isValidGroupSenderUpdate()
+              || isValidGroupReadUpdate()
+              || isValidChatLastMessageSync()
+              || isValidGroupAdminUpdate()
+              || isValidGroupSelfLeave()
+            )
+          )
+        );
+
+      // Chat deletion is disabled from client SDKs.
+      allow delete: if false;
+
+      match /typing/{uid} {
+        // Only current group participants can read typing indicators.
+        allow read: if isAuthenticated()
+          && isGroupParticipant(chatId);
+
+        // Users can only update/delete their own typing document with server timestamp.
+        allow create, update: if isOwner(uid)
+          && isGroupParticipant(chatId)
+          && hasRequiredFields(['isTyping', 'updatedAt'])
+          && hasOnlyAllowedFields(['isTyping', 'updatedAt'])
+          && request.resource.data.isTyping is bool
+          && request.resource.data.updatedAt is timestamp
+          && request.resource.data.updatedAt == request.time;
+
+        allow delete: if isOwner(uid)
+          && isGroupParticipant(chatId);
+      }
+
+      match /messages/{messageId} {
+        // Only participants of the parent chat may read messages.
+        allow read: if isAuthenticated()
+          && isChatParticipant(chatId);
+
+        // Only participants of an unblocked 1-on-1 chat or any group chat may send messages as themselves with initial status 'sent'.
+        allow create: if isAuthenticated()
+          && isChatParticipant(chatId)
+          && (isGroupData(get(/databases/$(database)/documents/chats/$(chatId)).data) || isChatNotBlocked(chatId))
+          && isValidMessage(chatId, messageId)
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.status == 'sent'
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.deliveredAt == null
+          && request.resource.data.readAt == null
+          && (!('uploadStatus' in request.resource.data) || request.resource.data.uploadStatus == 'uploaded')
+          && (!('isEdited' in request.resource.data) || request.resource.data.isEdited == false)
+          && (!('editedAt' in request.resource.data) || request.resource.data.editedAt == null)
+          && (!('isDeleted' in request.resource.data) || request.resource.data.isDeleted == false)
+          && (!('deletedAt' in request.resource.data) || request.resource.data.deletedAt == null);
+
+        // Allow:
+        // 1) 1-on-1 recipient advancing delivery/read status
+        // 2) Sender editing a non-deleted text message
+        // 3) Sender soft-deleting a non-deleted message for everyone (optionally marking uploadStatus='deleted')
+        allow update: if isAuthenticated()
+          && isChatParticipant(chatId)
+          && isValidMessage(chatId, messageId)
+          && (
+            (
+              !isGroupData(get(/databases/$(database)/documents/chats/$(chatId)).data)
+              && resource.data.senderId != request.auth.uid
+              && areImmutableFieldsUnchanged([
+                'messageId', 'senderId', 'text', 'messageType', 'createdAt',
+                'isEdited', 'editedAt', 'isDeleted', 'deletedAt',
+                'storagePath', 'fileName', 'mimeType', 'fileSize', 'durationMs', 'uploadStatus', 'replyTo'
+              ])
+              && isValidMessageStatusTransition()
+            ) || (
+              resource.data.senderId == request.auth.uid
+              && resource.data.messageType == 'text'
+              && (!('isDeleted' in resource.data) || resource.data.isDeleted == false)
+              && areImmutableFieldsUnchanged(['messageId', 'senderId', 'messageType', 'status', 'createdAt', 'deliveredAt', 'readAt', 'isDeleted', 'deletedAt', 'replyTo'])
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isEdited', 'editedAt'])
+              && request.resource.data.isEdited == true
+              && request.resource.data.editedAt == request.time
+            ) || (
+              resource.data.senderId == request.auth.uid
+              && (!('isDeleted' in resource.data) || resource.data.isDeleted == false)
+              && areImmutableFieldsUnchanged([
+                'messageId', 'senderId', 'messageType', 'status', 'createdAt',
+                'deliveredAt', 'readAt', 'isEdited', 'editedAt',
+                'storagePath', 'fileName', 'mimeType', 'fileSize', 'durationMs', 'replyTo'
+              ])
+              && (
+                (resource.data.messageType == 'text'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isDeleted', 'deletedAt']))
+                || (resource.data.messageType != 'text'
+                  && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isDeleted', 'deletedAt', 'uploadStatus'])
+                  && request.resource.data.uploadStatus == 'deleted')
+              )
+              && request.resource.data.text == ''
+              && request.resource.data.isDeleted == true
+              && request.resource.data.deletedAt == request.time
+            )
+          );
+
+        // Message deletion is disabled from client SDKs.
+        allow delete: if false;
+      }
+    }
+
+    // Default deny for all other documents
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Back speech bubble (subtle alpha creates the layered ChatConnect look) -->
+    <path
+        android:fillAlpha="0.55"
+        android:fillColor="#FFFFFF"
+        android:pathData="M11,3.5h8.2c1.82,0 3.3,1.48 3.3,3.3v5.4c0,1.82 -1.48,3.3 -3.3,3.3h-0.4l-1.9,2.6c-0.25,0.34 -0.78,0.16 -0.78,-0.26v-2.34H11c-1.82,0 -3.3,-1.48 -3.3,-3.3V6.8C7.7,4.98 9.18,3.5 11,3.5z" />
+    <!-- Front speech bubble with ChatConnect connected-nodes cutout -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M4.8,8.5h8.4c1.82,0 3.3,1.48 3.3,3.3v5.1c0,1.82 -1.48,3.3 -3.3,3.3H8.4l-2.6,2.1c-0.36,0.29 -0.9,0.03 -0.9,-0.43v-1.67H4.8c-1.82,0 -3.3,-1.48 -3.3,-3.3v-5.1C1.5,9.98 2.98,8.5 4.8,8.5zM6.4,13.05a1.35,1.35 0 1,0 0,2.7a1.35,1.35 0 0,0 1.29,-0.95h2.62a1.35,1.35 0 1,0 0,-0.8H7.69a1.35,1.35 0 0,0 -1.29,-0.95z" />
+</vector>
